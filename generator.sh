@@ -14,8 +14,16 @@ function generateDockerfile {
     check_gpg=$5
     java_version=$6
     source_variant=$7
+    local archive_mount=
+    if [[ -n "${8:-}" ]]; then
+        cp "$8" "$dir/flink.tgz"
+        archive_mount="--mount=type=bind,source=flink.tgz,target=/flink-distribution.tgz "
+    fi
 
     from_docker_image="eclipse-temurin:${java_version}-jre-noble"
+    if [[ "$java_version" == 25 ]]; then
+        from_docker_image+="@sha256:22979b66470fe2b26bfe2716793388ddcc131cc6965772f1d0383c8154138fdd"
+    fi
 
     cp docker-entrypoint.sh "$dir/docker-entrypoint.sh"
 
@@ -28,6 +36,7 @@ function generateDockerfile {
         -e "s,%%ASC_DOWNLOAD_URL%%,$asc_download_url," \
         -e "s/%%GPG_KEY%%/$gpg_key/" \
         -e "s/%%CHECK_GPG%%/${check_gpg}/" \
+        -e "s|%%ARCHIVE_MOUNT%%|$archive_mount|" \
         -e "s/%%FROM_IMAGE%%/${from_docker_image}/" \
         "Dockerfile-$source_variant.template" > "$dir/Dockerfile"
 }

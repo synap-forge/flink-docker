@@ -15,23 +15,43 @@
 
 name: "CI"
 
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+  packages: read
 
 env:
-  FLINK_TAR_URL: "https://s3.amazonaws.com/flink-nightly/flink-2.3-SNAPSHOT-bin-scala_2.12.tgz"
+  FLINK_VERSION: "2.3.0-jdk25.2"
+  FLINK_SHA256: "6cf421ea2ca48a30571c2b35ec052ee8488979bbf5f6a4f807a1a4c01ba28eab"
 
 jobs:
   ci:
-    name: CI using JDK ${{ matrix.java_version }}
-    runs-on: ubuntu-latest
+    name: Flink runtime on Java 25 (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        java_version: [ 11, 17, 21 ]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
-      - uses: actions/checkout@v4
-      - name: "Build images"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Download and verify the released Flink runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ./add-custom.sh -u "$FLINK_TAR_URL" -j ${{ matrix.java_version }} -n "test-java${{ matrix.java_version }}"
+          base="flink-binary-distribution-$FLINK_VERSION"
+          url="https://maven.pkg.github.com/synap-forge/flink/org/apache/flink/flink-binary-distribution/$FLINK_VERSION/$base.tgz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" "$url" -o "$RUNNER_TEMP/flink.tgz"
+          echo "$FLINK_SHA256  $RUNNER_TEMP/flink.tgz" | sha256sum --check -
+      - name: Verify the runtime image without pushing
+        shell: bash
+        run: |
+          ./add-custom.sh -f "$RUNNER_TEMP/flink.tgz" -j 25 -n test-java25
+          docker build -t flink-runtime:test dev/test-java25-ubuntu
+          docker run --rm flink-runtime:test java -version 2>&1 | grep -E 'version "25([."]|-)'
+          docker run --rm flink-runtime:test flink --version | grep -F "Version: $FLINK_VERSION,"
       - name: "Test images"
         run: testing/run_tests.sh
