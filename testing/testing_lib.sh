@@ -167,7 +167,8 @@ function cleanup() {
     docker network rm "$NETWORK_NAME" > /dev/null 2>&1 || true
 
     local images
-    images="$(docker images --quiet --filter reference="$IMAGE_REPO")"
+    images="$(docker images --format '{{.Repository}} {{.Tag}}' --filter reference="$IMAGE_REPO:*" |
+        awk -v repo="$IMAGE_REPO" '$1 == repo || $1 == "localhost/" repo {print $1 ":" $2}')"
 
     if [ -n "$images" ]; then
         echo >&2 -n "==> Deleting $(echo -n "$images" | grep -c '^') image(s)..."
