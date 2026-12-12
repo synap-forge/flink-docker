@@ -26,6 +26,11 @@ fi
 originalLdPreloadSetting=$3
 jemallocDisabled=$4
 
+if [ ! -s "${TEST_CONFIG_PARSER_LOG:?}" ]; then
+    echo "The entrypoint did not successfully invoke the configuration parser fixture."
+    exit 1
+fi
+
 if [ "$jemallocDisabled" == "true" ] && ! [ "$originalLdPreloadSetting" == "$LD_PRELOAD" ]; then
     echo "jemalloc was disabled; expected LD_PRELOAD to be '$originalLdPreloadSetting' but was '$LD_PRELOAD'"
     exit 1

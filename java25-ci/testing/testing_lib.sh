@@ -145,7 +145,24 @@ function test_image() {
 }
 
 function build_test_job() {
-    mvn package -f testing/docker-test-job/pom.xml
+    local attempt status log
+    log=$(mktemp)
+    for attempt in 1 2 3; do
+        if mvn --batch-mode --no-transfer-progress -U package -f testing/docker-test-job/pom.xml > "$log" 2>&1; then
+            cat "$log"
+            rm -f "$log"
+            return 0
+        else
+            status=$?
+        fi
+        cat "$log"
+        if [ "$attempt" -eq 3 ] || ! grep -Eq 'status( code)?:? 429|HTTP[^[:cntrl:]]*429' "$log"; then
+            rm -f "$log"
+            return "$status"
+        fi
+        echo "Maven repository rate limit; retrying in $((attempt * 30)) seconds (attempt $((attempt + 1))/3)." >&2
+        sleep "$((attempt * 30))"
+    done
 }
 
 function create_network() {
@@ -201,7 +218,6 @@ function internal_smoke_test_images() {
 
     create_network
     trap cleanup EXIT RETURN
-    build_test_job
 
     local jobmanager_container_id
     local taskmanager_container_id
@@ -242,13 +258,17 @@ function smoke_test_one_image_non_root() {
     internal_smoke_test_images "$(ls ./*/*/Dockerfile | tail -n 1)" "--user flink"
 }
 
-function test_docker_entrypoint() {
-    export FLINK_HOME=$(pwd)/testing
+function test_docker_entrypoint() (
+    export FLINK_HOME="$(pwd)/testing"
+    TEST_CONFIG_PARSER_LOG=$(mktemp)
+    export TEST_CONFIG_PARSER_LOG
+    trap 'rm -f "$TEST_CONFIG_PARSER_LOG"' EXIT
 
     originalLdPreloadSetting=$LD_PRELOAD
 
-    ./docker-entrypoint.sh $(pwd)/testing/bin/docker-entrypoint.sh hello world "$originalLdPreloadSetting" false
-    DISABLE_JEMALLOC=true ./docker-entrypoint.sh $(pwd)/testing/bin/docker-entrypoint.sh hello world "$originalLdPreloadSetting" true
-}
+    ./docker-entrypoint.sh "$(pwd)/testing/bin/docker-entrypoint.sh" hello world "$originalLdPreloadSetting" false
+    : > "$TEST_CONFIG_PARSER_LOG"
+    DISABLE_JEMALLOC=true ./docker-entrypoint.sh "$(pwd)/testing/bin/docker-entrypoint.sh" hello world "$originalLdPreloadSetting" true
+)
 
 # vim: ts=4 sw=4 et
