@@ -55,7 +55,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Cache smoke-job Maven dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.m2/repository
           key: smoke-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('java25-ci/testing/docker-test-job/pom.xml') }}

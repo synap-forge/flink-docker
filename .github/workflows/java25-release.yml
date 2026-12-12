@@ -1,0 +1,206 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#    http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Java 25 runtime image release
+on:
+  workflow_dispatch:
+    inputs:
+      flink_version:
+        description: Published Flink runtime version
+        type: string
+        required: true
+        default: 2.3.0-jdk25.2
+      flink_sha:
+        description: Full Flink source SHA
+        type: string
+        required: true
+        default: 2be18389a251d6b6f09cd531bd4c0010d614a038
+      sha256:
+        description: Published runtime archive SHA-256
+        type: string
+        required: true
+        default: 6cf421ea2ca48a30571c2b35ec052ee8488979bbf5f6a4f807a1a4c01ba28eab
+      publish:
+        description: Publish tested images to GHCR (master only; false is a dry run)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - '.github/workflows/java25-release.yml'
+      - 'java25-ci/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: java25-release-${{ inputs.flink_version || '2.3.0-jdk25.2' }}-${{ github.event_name == 'pull_request' && github.ref || 'manual' }}
+  cancel-in-progress: false
+
+env:
+  FLINK_VERSION: ${{ inputs.flink_version || '2.3.0-jdk25.2' }}
+  FLINK_SOURCE_SHA: ${{ inputs.flink_sha || '2be18389a251d6b6f09cd531bd4c0010d614a038' }}
+  FLINK_SHA256: ${{ inputs.sha256 || '6cf421ea2ca48a30571c2b35ec052ee8488979bbf5f6a4f807a1a4c01ba28eab' }}
+  RELEASE_PUBLISH: ${{ inputs.publish && 'true' || 'false' }}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Validate inputs and release safeguards
+        run: |
+          python3 java25-ci/release/release.py validate
+          if [[ "$RELEASE_PUBLISH" == true && ( "$GITHUB_REF" != refs/heads/master || "$GITHUB_REPOSITORY" != synap-forge/flink-docker ) ]]; then
+            echo "::error::Publication requires synap-forge/flink-docker on master."
+            exit 1
+          fi
+          python3 -m unittest discover -s java25-ci/release -p 'test_*.py'
+
+  build-test:
+    needs: validate
+    name: Test release image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    defaults:
+      run:
+        working-directory: java25-ci
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v5
+        with:
+          path: ~/.m2/repository
+          key: smoke-maven-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('java25-ci/testing/docker-test-job/pom.xml') }}
+      - name: Download and verify the published runtime
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base="flink-binary-distribution-$FLINK_VERSION"
+          url="https://maven.pkg.github.com/synap-forge/flink/org/apache/flink/flink-binary-distribution/$FLINK_VERSION/$base.tgz"
+          curl --fail --silent --show-error --location --retry 3 \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" "$url" -o "$RUNNER_TEMP/flink.tgz"
+          echo "$FLINK_SHA256  $RUNNER_TEMP/flink.tgz" | sha256sum --check -
+      - name: Build once and smoke-test that exact image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          ./add-custom.sh -f "$RUNNER_TEMP/flink.tgz" -j 25 -n release-java25
+          docker build --platform "linux/$ARCH" --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/synap-forge/flink-docker" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$FLINK_VERSION" \
+            --label "org.apache.flink.source-sha=$FLINK_SOURCE_SHA" \
+            --label "org.apache.flink.distribution-sha256=$FLINK_SHA256" \
+            -t flink-runtime:release-test dev/release-java25-ubuntu
+          image_id=$(docker image inspect flink-runtime:release-test --format '{{.Id}}')
+          docker run --rm "$image_id" java -version 2>&1 | grep -E 'version "25([."]|-)'
+          docker run --rm "$image_id" flink --version | grep -F "Version: $FLINK_VERSION, Commit ID: ${FLINK_SOURCE_SHA:0:7}"
+          SMOKE_TEST_IMAGE="$image_id" testing/run_tests.sh
+          SMOKE_TEST_IMAGE="$image_id" python3 release/release.py stage "$RUNNER_TEMP/tested-image" --arch "$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java25-tested-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tested-image/
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
+
+  publish-platform:
+    needs: build-test
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/master' && github.repository == 'synap-forge/flink-docker'
+    name: Publish tested image (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    environment: ghcr-release
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: java25-tested-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tested-image
+      - name: Authenticate to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Promote saved image and verify registry readback
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: python3 java25-ci/release/release.py publish-child "$RUNNER_TEMP/tested-image" --arch "$ARCH"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java25-published-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tested-image/published.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-index:
+    needs: publish-platform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: ghcr-release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: java25-published-amd64
+          path: ${{ runner.temp }}/release/amd64
+      - uses: actions/download-artifact@v8
+        with:
+          name: java25-published-arm64
+          path: ${{ runner.temp }}/release/arm64
+      - name: Authenticate to GHCR
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish and verify the two-platform index
+        run: python3 java25-ci/release/release.py publish-index "$RUNNER_TEMP/release"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: java25-release-manifest
+          path: ${{ runner.temp }}/release/release.json
+          if-no-files-found: error
+          retention-days: 90

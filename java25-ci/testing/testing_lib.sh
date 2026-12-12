@@ -26,6 +26,10 @@ function image_tag() {
 }
 
 function image_name() {
+    if [ -n "${SMOKE_TEST_IMAGE:-}" ]; then
+        echo "$SMOKE_TEST_IMAGE"
+        return
+    fi
     local image_tag
     image_tag="$1"
 
@@ -33,6 +37,15 @@ function image_name() {
 }
 
 function build_image() {
+    if [ -n "${SMOKE_TEST_IMAGE:-}" ]; then
+        # Release smoke tests must exercise the exact saved image, not rebuild it.
+        if [[ ! "$SMOKE_TEST_IMAGE" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "SMOKE_TEST_IMAGE must be an immutable image ID" >&2
+            return 1
+        fi
+        docker image inspect "$SMOKE_TEST_IMAGE" > /dev/null
+        return
+    fi
     local dockerfile
     dockerfile="$1"
 

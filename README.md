@@ -154,6 +154,50 @@ Example([official-images](https://github.com/docker-library/official-images) rep
     ./generate-stackbrew-library-docker.sh > /path/to/official-images/library/flink
 
 
+### Java 25 fork image release
+
+The fork's `java25-release.yml` builds on native AMD64 and ARM64 runners, runs the
+smoke tests against immutable image IDs, and retains the tested images as workflow
+artifacts. Publication loads those artifacts without rebuilding. It publishes to
+`ghcr.io/synap-forge/flink-docker:<flink_version>` and verifies the two child digests
+and their image configurations before writing `java25-release-manifest/release.json`.
+PRs and dry runs cannot publish; normal `ci.yml` remains build-only.
+
+After this workflow is merged onto `master`, start a dry run with the defaults for
+the already-published Flink `2.3.0-jdk25.2` runtime:
+
+```bash
+gh workflow run java25-release.yml --repo synap-forge/flink-docker \
+  --ref master -F publish=false
+```
+
+Before approving a publishing run, configure the `ghcr-release` environment in
+the Docker repository with the intended reviewers and restrict it to `master`.
+Publishing jobs use that repository's `GITHUB_TOKEN` with `packages: write`;
+the Flink dispatch token is not used. The package must permit this repository to
+write to it if it already exists. A publishing run builds and tests both platforms
+again, then promotes those same tested bytes:
+
+```bash
+gh workflow run java25-release.yml --repo synap-forge/flink-docker \
+  --ref master -F publish=true
+```
+
+For a later Flink release, also supply `-f flink_version=... -f flink_sha=...
+-f sha256=...` with its verified Maven runtime inputs. Retain `release.json` and use
+its `image` digest for downstream consumers. This workflow does not deploy to K3s
+or notify the Kubernetes Operator. An existing version tag is never overwritten;
+on a failed publication, inspect the recorded job outputs and registry before
+retrying. Partial per-platform tags may remain, but the final version tag is created
+only after both platform publications succeed.
+
+Offline checks for the promotion logic:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s java25-ci/release -p 'test_*.py'
+actionlint .github/workflows/java25-release.yml .github/workflows/ci.yml
+```
+
 License
 -------
 
