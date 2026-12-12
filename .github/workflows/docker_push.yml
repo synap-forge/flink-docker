@@ -15,6 +15,9 @@
 
 name: "Build and Push Docker Images"
 
+# Retain the workflow/job names for existing check references. This workflow is
+# validation-only; publication belongs in a separate, approved release workflow.
+
 on:
   workflow_dispatch:
   push:
@@ -38,7 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -94,13 +96,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Determine image tags
         id: meta
         run: |
@@ -117,7 +112,7 @@ jobs:
             exit 1
           fi
 
-          echo "full_version=$FULL_VERSION" >> $GITHUB_OUTPUT
+          echo "full_version=$FULL_VERSION" >> "$GITHUB_OUTPUT"
 
           # Build base image name
           BASE_TAG="${FULL_VERSION}-scala_2.12-java${JAVA_VERSION}"
@@ -136,23 +131,22 @@ jobs:
           SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
           TAGS="${TAGS},${REGISTRY}/${OWNER}/${IMAGE_REPO}:${BASE_TAG}-${SHORT_SHA}"
 
-          echo "tags=$TAGS" >> $GITHUB_OUTPUT
+          echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
           echo "Image tags: $TAGS"
 
-      - name: Build and push Docker image
+      - name: Build Docker image without publishing
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
         with:
           context: ${{ matrix.flink_version }}/scala_2.12-java${{ matrix.java_version }}-ubuntu
           file: ${{ matrix.dockerfile }}
           platforms: linux/amd64,linux/arm64/v8
-          push: ${{ github.event_name != 'pull_request' }}
+          push: false
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Summary
-        if: github.event_name != 'pull_request'
         run: |
-          echo "✅ Successfully built and pushed Flink ${{ steps.meta.outputs.full_version }} with Java ${{ matrix.java_version }}"
+          echo "Successfully built Flink ${{ steps.meta.outputs.full_version }} with Java ${{ matrix.java_version }}; no image was published."
           echo "Tags:"
           echo "${{ steps.meta.outputs.tags }}" | tr ',' '\n' | sed 's/^/  - /'
