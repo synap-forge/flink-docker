@@ -21,11 +21,25 @@
 # Stand-in for the distribution parser in the host argument/jemalloc test.
 # Real configuration parsing is exercised by the container smoke tests.
 set -eu
-[[ "$#" -eq 6 ]]
-[[ "$1" == "$FLINK_HOME/conf" ]]
-[[ "$2" == "$FLINK_HOME/bin" ]]
-[[ "$3" == "$FLINK_HOME/lib" ]]
-[[ "$4" == "-Djobmanager.rpc.address=${JOB_MANAGER_RPC_ADDRESS:-}" ]]
-[[ "$5" == "-Dblob.server.port=6124" ]]
-[[ "$6" == "-Dquery.server.port=6125" ]]
+expected=(
+    "$FLINK_HOME/conf"
+    "$FLINK_HOME/bin"
+    "$FLINK_HOME/lib"
+    "-Djobmanager.rpc.address=${JOB_MANAGER_RPC_ADDRESS:-$(hostname -f)}"
+    "-Dblob.server.port=6124"
+    "-Dquery.server.port=6125"
+)
+if [ "$#" -ne "${#expected[@]}" ]; then
+    echo "Configuration parser fixture: expected ${#expected[@]} arguments, received $#." >&2
+    exit 1
+fi
+index=0
+for actual in "$@"; do
+    if [ "$actual" != "${expected[$index]}" ]; then
+        printf 'Configuration parser fixture: argument %s expected <%s>, received <%s>.\n' \
+            "$((index + 1))" "${expected[$index]}" "$actual" >&2
+        exit 1
+    fi
+    index=$((index + 1))
+done
 printf '%s\n' "$@" > "${TEST_CONFIG_PARSER_LOG:?}"
