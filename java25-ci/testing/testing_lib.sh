@@ -190,7 +190,17 @@ function cleanup() {
 
     if [ -n "$containers" ]; then
         echo >&2 -n "==> Killing $(echo -n "$containers" | grep -c '^') orphaned container(s)..."
-        echo "$containers" | xargs docker kill > /dev/null
+        local container remaining
+        for container in $containers; do
+            # A container may stop or auto-remove after docker ps lists it.
+            # Remove stopped containers too, but retain genuine cleanup errors.
+            if ! docker rm --force "$container" > /dev/null; then
+                remaining="$(docker ps --all --quiet --filter "id=$container")" || return 1
+                if [ -n "$remaining" ]; then
+                    return 1
+                fi
+            fi
+        done
         echo >&2 " done."
     fi
 
