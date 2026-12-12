@@ -15,15 +15,29 @@
 
 name: "CI"
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  repository_dispatch:
+    types: [flink-released]
+  workflow_dispatch:
+    inputs:
+      flink_version:
+        description: Published Flink version (e.g. 2.3.0-jdk25.2)
+        type: string
+        required: true
+      flink_sha:
+        description: Full Flink source commit SHA
+        type: string
+        required: true
+      sha256:
+        description: SHA-256 of the published distribution archive
+        type: string
+        required: true
 
 permissions:
   contents: read
   packages: read
-
-env:
-  FLINK_VERSION: "2.3.0-jdk25.2"
-  FLINK_SHA256: "6cf421ea2ca48a30571c2b35ec052ee8488979bbf5f6a4f807a1a4c01ba28eab"
 
 jobs:
   ci:
@@ -37,6 +51,34 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+      - name: Select and validate the Flink release
+        shell: bash
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push|pull_request)
+              version=2.3.0-jdk25.2
+              source_sha=2be18389a251d6b6f09cd531bd4c0010d614a038
+              checksum=6cf421ea2ca48a30571c2b35ec052ee8488979bbf5f6a4f807a1a4c01ba28eab
+              ;;
+            workflow_dispatch|repository_dispatch)
+              if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+                key=inputs
+              else
+                key=client_payload
+              fi
+              version=$(jq -er --arg key "$key" '.[$key].flink_version | strings' "$GITHUB_EVENT_PATH")
+              source_sha=$(jq -er --arg key "$key" '.[$key].flink_sha | strings' "$GITHUB_EVENT_PATH")
+              checksum=$(jq -er --arg key "$key" '.[$key].sha256 | strings' "$GITHUB_EVENT_PATH")
+              ;;
+            *) echo "::error::Unsupported CI event"; exit 1 ;;
+          esac
+          if [[ ! "$version" =~ ^2\.3\.[0-9]+-jdk25\.[0-9]+$ ||
+                ! "$source_sha" =~ ^[0-9a-f]{40}$ || ! "$checksum" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Expected an immutable 2.3.x-jdk25.N release, full source SHA and archive SHA-256"
+            exit 1
+          fi
+          printf 'FLINK_VERSION=%s\nFLINK_SOURCE_SHA=%s\nFLINK_SHA256=%s\n' \
+            "$version" "$source_sha" "$checksum" >> "$GITHUB_ENV"
       - name: Download and verify the released Flink runtime
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,6 +94,6 @@ jobs:
           ./add-custom.sh -f "$RUNNER_TEMP/flink.tgz" -j 25 -n test-java25
           docker build -t flink-runtime:test dev/test-java25-ubuntu
           docker run --rm flink-runtime:test java -version 2>&1 | grep -E 'version "25([."]|-)'
-          docker run --rm flink-runtime:test flink --version | grep -F "Version: $FLINK_VERSION,"
+          docker run --rm flink-runtime:test flink --version | grep -F "Version: $FLINK_VERSION, Commit ID: ${FLINK_SOURCE_SHA:0:7}"
       - name: "Test images"
         run: testing/run_tests.sh
